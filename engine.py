@@ -1,9 +1,11 @@
 import torch
+import math
+
 from transformers import AutoTokenizer, AutoModelForCausalLM
 from torch.profiler import profile, ProfilerActivity
 from block_manager import BlockManager, PagedKVCache
 from model_runner import decode_batch, prefill_batch
-
+from sampler import Sampler
 
 def load_model(model_id="Qwen/Qwen3-0.6B"):
 
@@ -23,6 +25,7 @@ class Engine:
 
         self.model = model
         self.tokenizer = tokenizer
+        self.sampler = Sampler()
         self.max_running = max_running
 
         self.requests = {}  # {request_id: 请求状态字典}
@@ -42,8 +45,11 @@ class Engine:
             dtype=first_attn.k_proj.weight.dtype,
         )
 
-    def add_request(self, text, max_new_tokens):
-        """编码提示词并注册新请求，加入 waiting 等待队列。"""
+    def add_request(self, text, max_new_tokens, temperature = 0.0):
+        temperature = float(temperature)
+        if not math.isfinite(temperature) or temperature < 0:
+            raise ValueError("temperature 必须是大于等于 0 的有限数")
+    
         request_id = self.next_request_id
         self.next_request_id += 1
 
@@ -53,6 +59,7 @@ class Engine:
             "max_new_tokens": max_new_tokens,
             "generated_tokens": 0,            # 已生成的续写 token 数（用于停止条件判断）
             "cached_tokens": 0,               # 已写入 PagedKVCache 的 token 数（用于计算 position）
+            "temperature" : temperature,
         }
         if max_new_tokens > 0:
             self.waiting.append(request_id)
@@ -101,7 +108,13 @@ class Engine:
                  cache=self.paged_cache,
                  block_manager=self.block_manager,
              )
-            next_ids = logits[:, -1, :].argmax(dim=-1, keepdim=True)  # [B, 1]
+
+            temperatures = torch.tensor(
+                [self.requests[request_id]["temperature"] for request_id in prefill_ids],
+                dtype = torch.float32,
+                device=logits.device,
+            )
+            next_ids = self.sampler(logits[:, -1, :], temperatures)  # [B, 1]
 
             for row, (request_id ,prompt_len) in enumerate(zip(prefill_ids, seq_lens)):
                 req = self.requests[request_id]
@@ -134,7 +147,12 @@ class Engine:
                     cache=self.paged_cache,
                     block_manager=self.block_manager,
                 )
-            next_ids = logits[:, -1, :].argmax(dim=-1, keepdim=True)  # [B, 1]
+            temperatures = torch.tensor(
+            [self.requests[request_id]["temperature"] for request_id in decode_ids],
+            dtype=torch.float32,
+            device=logits.device,
+        )
+            next_ids = self.sampler(logits[:, -1, :], temperatures)
 
             for row, request_id in enumerate(decode_ids):
                 req = self.requests[request_id]
