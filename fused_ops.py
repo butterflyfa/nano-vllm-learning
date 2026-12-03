@@ -106,4 +106,4 @@ if __name__ == "__main__":
             cases.reverse()  # 每轮交换先后顺序
         torch.cuda.synchronize()
 
-    print(prof.key_averages().table(sort_by="device_time_total", row_limit=12))
+    print(prof.key_averages().table(sort_by="device_time_total", row_limit=12)) # 打印结果
