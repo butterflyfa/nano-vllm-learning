@@ -182,7 +182,7 @@ class Engine:
 if __name__ == "__main__":
     model, tokenizer = load_model()
     engine = Engine(model, tokenizer)
-    a = engine.add_request("The capital of France is", max_new_tokens=3)
+    a = engine.add_request("what is your name", max_new_tokens=6)
     b = engine.add_request("In Europe, the capital city of Germany is", max_new_tokens=4)
 
     def show_input(module, args, kwargs):
