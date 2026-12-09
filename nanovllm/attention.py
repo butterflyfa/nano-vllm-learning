@@ -156,7 +156,7 @@ def prefill_attention(query, key, value):
     k = key.transpose(0, 1).repeat_interleave(repeats, dim=0)
     v = value.transpose(0, 1).repeat_interleave(repeats, dim=0)
 
-    scores = torch.matmul(q.float(), k.float.transpose(-2, -1)) / (head_dim ** 0.5)
+    scores = torch.matmul(q.float(), k.float().transpose(-2, -1)) / (head_dim ** 0.5)
 
     mask = torch.triu(
         torch.ones(seq_len, seq_len, dtype=torch.bool, device=query.device),
@@ -181,6 +181,8 @@ def prefill_attention_layer(model, hidden_states, layer_id, request_ids, seq_len
         for L in seq_lens
     ]).unsqueeze(0)
     # 把各个prefill的请求按照prompt的长度，摆成一行
+    cos, sin = model.model.rotary_emb(hidden_states, position_ids)
+    query, key = apply_rope(query, key, cos, sin)
 
     outputs = []
     cursor = 0

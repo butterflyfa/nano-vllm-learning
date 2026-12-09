@@ -3,9 +3,9 @@ import math
 
 from transformers import AutoTokenizer, AutoModelForCausalLM
 from torch.profiler import profile, ProfilerActivity
-from block_manager import BlockManager, PagedKVCache
-from model_runner import decode_batch, prefill_batch
-from sampler import Sampler
+from nanovllm.block_manager import BlockManager, PagedKVCache
+from nanovllm.model_runner import decode_batch, prefill_batch
+from nanovllm.sampler import Sampler
 
 def load_model(model_id="Qwen/Qwen3-0.6B"):
 

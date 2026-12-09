@@ -1,0 +1,17 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "nano-vllm"
+version = "0.1.0"
+description = "Lightweight LLM inference engine with PagedKVCache, 1D Ragged Prefill, Batched Decode, and Triton fused kernels."
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "torch",
+    "transformers",
+]
+
+[tool.setuptools.packages.find]
+include = ["nanovllm*"]
