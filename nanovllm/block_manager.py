@@ -65,7 +65,35 @@ class BlockManager:
 
         block_ids = block_table[positions // self.block_size]
         offsets = positions % self.block_size
-        return block_ids, offsets    
+        return block_ids, offsets
+
+    def prepare_decode_metadata(self, request_ids, positions, device, max_num_blocks=None):
+        slots = []
+        ctx_lens = []
+
+        for request_id, pos in zip(request_ids, positions):
+            ctx_len = pos + 1
+            self.ensure_capacity(request_id, ctx_len)
+            block_id, offset = self.get_slot(request_id, pos)
+            slots.append(block_id * self.block_size + offset)
+            ctx_lens.append(ctx_len)
+
+
+        actual_max = max(len(self.block_tables[rid]) for rid in request_ids)
+        width = actual_max if max_num_blocks is None else max_num_blocks
+        if width < actual_max:
+            raise ValueError("max_num_blocks 小于当前请求已分配的物理块数")
+
+        tables = []
+        for rid in request_ids:
+            blocks = self.block_tables[rid]
+            tables.append(blocks + [0] * (width - len(blocks)))
+
+        slot_mapping = torch.tensor(slots, dtype=torch.long, device=device)      # [B]
+        block_tables = torch.tensor(tables, dtype=torch.int32, device=device)    # [B, width]
+        context_lens = torch.tensor(ctx_lens, dtype=torch.int32, device=device)  # [B]
+        return slot_mapping, block_tables, context_lens
+
     
 class PagedKVCache:
     def __init__(self, num_layers, num_blocks, block_size, num_kv_heads, head_dim, device, dtype=torch.float32):
@@ -85,6 +113,14 @@ class PagedKVCache:
 
         key_slot.copy_(key)
         value_slot.copy_(value)
+
+    @torch.no_grad()
+    def write_slots(self, layer_id, slot_mapping, key, value):
+        num_kv_heads, head_dim = self.key_cache.shape[-2:]
+        flat_k = self.key_cache[layer_id].view(-1, num_kv_heads, head_dim)
+        flat_v = self.value_cache[layer_id].view(-1, num_kv_heads, head_dim)
+        flat_k[slot_mapping] = key
+        flat_v[slot_mapping] = value
 
     def read(self, layer_id, request_id, num_tokens, block_manager):
         block_ids, offsets = block_manager.get_slots(request_id, num_tokens, device=self.key_cache.device)
