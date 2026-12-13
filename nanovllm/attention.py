@@ -1,12 +1,8 @@
 import torch
-
+from nanovllm.fused_ops import paged_decode_attention
 
 @torch.inference_mode()
 def decode_attention(query, cache, block_manager, layer_id, request_id, num_tokens):
-    """单条请求在 Decode 阶段的分组查询注意力（GQA）计算。
-    - query: 当前新 token 的 Q，形状 [num_q_heads, head_dim]
-    - num_tokens: 参与注意力的总词数（历史词 + 当前词 = pos + 1），调用前当前词 K/V 须已写入缓存
-    """
     if num_tokens <= 0:
         raise ValueError("参与 attention 的 token 数必须大于 0")
 
@@ -62,7 +58,6 @@ def project_qkv(attn, hidden_states):
 
 
 def rotate_half(x):
-    """RoPE 辅助变换：将最后一维切成前后两半并旋转为 [-x2, x1]。"""
     half = x.shape[-1] // 2
     first = x[..., :half]
     second = x[..., half:]
@@ -71,7 +66,6 @@ def rotate_half(x):
 
 @torch.inference_mode()
 def apply_rope(query, key, cos, sin):
-    """对 Q 和 K 施加旋转位置编码（RoPE），保持张量形状不变。"""
     # cos, sin: [B, seq_len, head_dim] -> [B, seq_len, 1, head_dim] 以广播至所有注意力头
     cos = cos.unsqueeze(2)
     sin = sin.unsqueeze(2)
@@ -83,31 +77,38 @@ def apply_rope(query, key, cos, sin):
 
 @torch.inference_mode()
 def get_rope_cos_sin(model, hidden_states, positions):
-    """按每条请求各自的序列位置下标计算对应的 RoPE 正余弦表。
-    - positions: 长度为 B 的整数列表，允许同一 Batch 内各请求处于不同上下文长度
-    - 返回 cos, sin: [B, 1, head_dim]
-    """
-    position_ids = torch.tensor(
-        positions, dtype=torch.long, device=hidden_states.device
-    ).unsqueeze(1)  # [B, 1]
-
+    if isinstance(positions, torch.Tensor):
+        position_ids = positions.unsqueeze(1)
+    else:
+        position_ids = torch.tensor(
+            positions, dtype=torch.long, device=hidden_states.device
+        ).unsqueeze(1)
     cos, sin = model.model.rotary_emb(hidden_states, position_ids)
     return cos, sin
 
 
 @torch.inference_mode()
-def decode_attention_layer(model, hidden_states, layer_id, request_ids, positions, cache, block_manager):
-    """多请求 Batched Decode 注意力层：合并稠密权重矩阵乘，按页表分别寻址变长历史缓存。
-    - hidden_states: [B, 1, hidden_size]
-    - 返回 output: [B, 1, hidden_size]
-    """
-    batch_size = len(request_ids)
+def decode_attention_layer(
+    model, hidden_states, layer_id, request_ids, positions, cache, block_manager,
+    slot_mapping=None, block_tables=None, context_lens=None,
+):
+    batch_size = hidden_states.shape[0]
     attn = model.model.layers[layer_id].self_attn
-
-    # 1. B 条请求合并为一次批量 GEMM 计算 QKV，并按各自位置施加 RoPE
     query, key, value = project_qkv(attn, hidden_states)
     cos, sin = get_rope_cos_sin(model, hidden_states, positions)
     query, key = apply_rope(query, key, cos, sin)
+    # 快速通道：零 Python 循环批量写入 + 1 次 Triton PagedAttention 算完整个 Batch
+    if slot_mapping is not None and hidden_states.is_cuda:
+        cache.write_slots(layer_id, slot_mapping, key[:, 0], value[:, 0])
+        output = paged_decode_attention(
+            query[:, 0],
+            cache.key_cache[layer_id],
+            cache.value_cache[layer_id],
+            block_tables,
+            context_lens,
+        )
+        output = output.reshape(batch_size, 1, -1)
+        return attn.o_proj(output)
 
     # 2. 为 B 条请求的新 token 定位物理槽位，并一次性批量写入分页缓存
     block_ids = []

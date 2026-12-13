@@ -4,7 +4,7 @@ import math
 from transformers import AutoTokenizer, AutoModelForCausalLM
 from torch.profiler import profile, ProfilerActivity
 from nanovllm.block_manager import BlockManager, PagedKVCache
-from nanovllm.model_runner import decode_batch, prefill_batch
+from nanovllm.model_runner import DecodeGraphRunner, decode_batch, prefill_batch
 from nanovllm.sampler import Sampler
 
 def load_model(model_id="Qwen/Qwen3-0.6B"):
@@ -19,7 +19,7 @@ def load_model(model_id="Qwen/Qwen3-0.6B"):
 class Engine:
     """支持 Continuous Batching 与 PagedKVCache 的轻量级推理调度引擎。"""
 
-    def __init__(self, model, tokenizer, max_running=2, num_blocks=64, block_size=16):
+    def __init__(self, model, tokenizer, max_running=2, num_blocks=64, block_size=16, use_cuda_graph=True):
         if max_running < 1:
             raise ValueError("max_running 至少为 1")
 
@@ -44,6 +44,16 @@ class Engine:
             device=model.device,
             dtype=first_attn.k_proj.weight.dtype,
         )
+
+        self.graph_runner = None
+        if use_cuda_graph and model.device.type == "cuda":
+            capture_sizes = tuple(range(1, min(max_running, 8) + 1))
+            self.graph_runner = DecodeGraphRunner(
+                model=model,
+                cache=self.paged_cache,
+                max_num_blocks=num_blocks,
+                capture_batch_sizes=capture_sizes,
+            )
 
     def add_request(self, text, max_new_tokens, temperature = 0.0):
         temperature = float(temperature)
@@ -139,14 +149,22 @@ class Engine:
             input_ids = torch.cat(tokens, dim=0)        # [B, 1]，不同长度的请求合并为一个 Batch
 
             with torch.profiler.record_function("model_decode"):
-                logits = decode_batch(
-                    model=self.model,
-                    input_ids=input_ids,
-                    request_ids=decode_ids,
-                    positions=positions,
-                    cache=self.paged_cache,
-                    block_manager=self.block_manager,
-                )
+                if self.graph_runner is not None:
+                    logits = self.graph_runner.run(
+                        input_ids=input_ids,
+                        request_ids=decode_ids,
+                        positions=positions,
+                        block_manager=self.block_manager,
+                    )
+                else:
+                    logits = decode_batch(
+                        model=self.model,
+                        input_ids=input_ids,
+                        request_ids=decode_ids,
+                        positions=positions,
+                        cache=self.paged_cache,
+                        block_manager=self.block_manager,
+                    )
             temperatures = torch.tensor(
             [self.requests[request_id]["temperature"] for request_id in decode_ids],
             dtype=torch.float32,
