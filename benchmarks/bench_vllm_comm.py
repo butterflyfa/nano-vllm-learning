@@ -1,13 +1,4 @@
 """vLLM 稠密模型 TP 集合通信瓶颈探测脚本（支持单卡预检与多卡 Motivation 数据一键采集）。
-
-用法示例：
-1. 在单卡 3090 上做 0 成本预检（确认脚本、模型与 Profiler 链路无误）：
-   python benchmarks/bench_vllm_comm.py --mode all --tp 1 --model Qwen/Qwen3-0.6B
-
-2. 在租用的 4×4090 / 4×3090 多卡服务器上正式采集论文 Motivation 数据：
-   nvidia-smi topo -m > results_topo.txt
-   python benchmarks/bench_vllm_comm.py --mode all --tp 2 --model Qwen/Qwen3-8B
-   python benchmarks/bench_vllm_comm.py --mode all --tp 4 --model Qwen/Qwen3-8B
 """
 
 import argparse
