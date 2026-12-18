@@ -1,4 +1,4 @@
-# Nano-vLLM
+# liteLLMEngine
 
 从零实现的轻量级大模型推理引擎（基于 `Qwen3-0.6B`），完整覆盖 **PagedKVCache 分页显存管理**、**1D Ragged 无 Padding 变长 Prefill**、**变长多请求 Batched Decode**、**Triton 自定义融合算子（PagedDecodeAttention / Add+RMSNorm / SiLU+Mul）**、**CUDA Graph 分档录制重放**、**向量化 Gumbel-Max 采样器** 以及 **Megatron 式张量并行（TP）与集合通信剖析工具**。
 
